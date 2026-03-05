@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KanFlow — Kanban Board</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          animation: {
+            'slide-in': 'slideIn 0.2s ease-out',
+            'fade-in':  'fadeIn 0.15s ease-out',
+            'pop-in':   'popIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275)',
+          },
+          keyframes: {
+            slideIn: { '0%': { transform: 'translateY(-10px)', opacity: '0' }, '100%': { transform: 'translateY(0)', opacity: '1' } },
+            fadeIn:  { '0%': { opacity: '0' }, '100%': { opacity: '1' } },
+            popIn:   { '0%': { transform: 'scale(0.9)', opacity: '0' }, '100%': { transform: 'scale(1)', opacity: '1' } },
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+    .dark ::-webkit-scrollbar-thumb { background: #475569; }
+
+    /* Board */
+    #boardScroll { overflow-x: auto; min-height: calc(100vh - 64px); }
+    #board { min-width: max-content; padding-bottom: 24px; }
+
+    /* Column cards zone */
+    .col-cards { overflow-y: auto; max-height: calc(100vh - 230px); min-height: 60px; }
+
+    /* Drag states */
+    .card-item { cursor: grab; transition: box-shadow 0.15s, transform 0.15s, border-color 0.15s; }
+    .card-item:hover { transform: translateY(-2px); }
+    .card-item:active { cursor: grabbing; }
+    .card-item.is-dragging { opacity: 0.35; transform: scale(1.02) rotate(1.5deg); box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+
+    .col-cards.drag-over { background: rgba(99,102,241,0.07); border-radius: 10px; }
+
+    .drop-ghost {
+      height: 62px;
+      border: 2px dashed #a5b4fc;
+      border-radius: 10px;
+      background: rgba(165,180,252,0.1);
+      margin-bottom: 8px;
+      animation: fadeIn 0.1s ease;
+    }
+
+    /* Modal */
+    .modal-bg { backdrop-filter: blur(3px); }
+
+    /* Editable */
+    [contenteditable]:focus { outline: none; }
+
+    /* Priority button selected ring */
+    .pri-btn { transition: all 0.12s; }
+
+    /* Toast */
+    #toast { transition: all 0.3s; }
+  </style>
+</head>
+<body class="bg-slate-100 dark:bg-slate-900 text-slate-800 dark:text-slate-100 transition-colors duration-200 min-h-screen">
+
+<!-- ===== HEADER ===== -->
+<header class="bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 sticky top-0 z-30 h-16 flex items-center px-5 gap-4 shadow-sm">
+  <!-- Logo -->
+  <div class="flex items-center gap-2.5 flex-shrink-0">
+    <div class="w-8 h-8 bg-indigo-600 rounded-lg grid place-items-center shadow-md shadow-indigo-200 dark:shadow-none">
+      <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+          d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2h-2a2 2 0 00-2 2"/>
+      </svg>
+    </div>
+    <span class="text-lg font-bold text-indigo-600 dark:text-indigo-400 tracking-tight">KanFlow</span>
+  </div>
+
+  <!-- Search -->
+  <div class="relative flex-1 max-w-xs hidden sm:block">
+    <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+    </svg>
+    <input id="searchInput" type="text" placeholder="Search cards…"
+      class="w-full pl-9 pr-4 py-2 text-sm bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:bg-white dark:focus:bg-slate-600 transition-all"/>
+  </div>
+
+  <div class="flex items-center gap-2 ml-auto">
+    <!-- Card count badge -->
+    <span id="totalBadge" class="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-700 px-2.5 py-1 rounded-full"></span>
+
+    <!-- Add Column -->
+    <button id="addColumnBtn"
+      class="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-sm font-medium px-3.5 py-2 rounded-xl transition-colors shadow-sm">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/>
+      </svg>
+      <span class="hidden sm:inline">Add Column</span>
+    </button>
+
+    <!-- Dark toggle -->
+    <button id="darkToggle" title="Toggle dark mode"
+      class="w-9 h-9 grid place-items-center rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">
+      <svg class="w-5 h-5 hidden dark:block text-yellow-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+          d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707M17.657 17.657l-.707-.707M6.343 6.343l-.707-.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"/>
+      </svg>
+      <svg class="w-5 h-5 block dark:hidden text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+          d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<!-- ===== BOARD ===== -->
+<div id="boardScroll">
+  <div id="board" class="flex gap-4 p-5 items-start"></div>
+</div>
+
+<!-- ===== CARD MODAL ===== -->
+<div id="cardModal" class="fixed inset-0 z-50 hidden items-center justify-center modal-bg bg-black/40 px-4">
+  <div class="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-md animate-pop-in border border-slate-200 dark:border-slate-700">
+    <div class="p-6">
+      <!-- Header -->
+      <div class="flex items-center justify-between mb-5">
+        <h2 id="modalHeading" class="text-lg font-bold">Add Card</h2>
+        <button id="closeModal"
+          class="w-8 h-8 grid place-items-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="space-y-4">
+        <!-- Title -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-1.5">Title <span class="text-red-400">*</span></label>
+          <input id="cardTitle" type="text" placeholder="What needs to be done?" maxlength="120"
+            class="w-full px-3.5 py-2.5 text-sm border border-slate-200 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-all placeholder:text-slate-300 dark:placeholder:text-slate-500"/>
+        </div>
+
+        <!-- Description -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-1.5">Description</label>
+          <textarea id="cardDesc" rows="3" placeholder="Add more details…" maxlength="600"
+            class="w-full px-3.5 py-2.5 text-sm border border-slate-200 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400 resize-none transition-all placeholder:text-slate-300 dark:placeholder:text-slate-500"></textarea>
+        </div>
+
+        <!-- Priority -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-2">Priority</label>
+          <div class="grid grid-cols-3 gap-2">
+            <button class="pri-btn py-2.5 rounded-xl text-xs font-semibold border-2 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/20" data-p="low">Low</button>
+            <button class="pri-btn py-2.5 rounded-xl text-xs font-semibold border-2 border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20" data-p="medium">Medium</button>
+            <button class="pri-btn py-2.5 rounded-xl text-xs font-semibold border-2 border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20" data-p="high">High</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Actions -->
+      <div class="flex items-center gap-2 mt-6">
+        <button id="deleteCardBtn"
+          class="px-3 py-2 text-sm text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-xl transition-colors hidden font-medium">
+          Delete
+        </button>
+        <div class="flex-1"></div>
+        <button id="cancelCardBtn" class="px-4 py-2 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl transition-colors">Cancel</button>
+        <button id="saveCardBtn" class="px-5 py-2 text-sm bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-colors font-semibold shadow-sm">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== CONFIRM MODAL ===== -->
+<div id="confirmModal" class="fixed inset-0 z-50 hidden items-center justify-center modal-bg bg-black/40 px-4">
+  <div class="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-sm animate-pop-in border border-slate-200 dark:border-slate-700 p-6">
+    <h3 class="text-base font-bold mb-1">Are you sure?</h3>
+    <p id="confirmMsg" class="text-sm text-slate-500 dark:text-slate-400 mb-6 leading-relaxed"></p>
+    <div class="flex gap-3 justify-end">
+      <button id="cancelConfirm" class="px-4 py-2 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl transition-colors">Cancel</button>
+      <button id="doConfirm" class="px-5 py-2 text-sm bg-red-500 hover:bg-red-600 text-white rounded-xl transition-colors font-semibold">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== TOAST ===== -->
+<div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] bg-slate-800 dark:bg-slate-700 text-white text-sm px-4 py-2.5 rounded-xl shadow-lg opacity-0 pointer-events-none font-medium"></div>
+
+<script>
+// ============================================================
+//  STATE
+// ============================================================
+let state = { columns: [] };
+
+let dragCard        = null;
+let dragSrcColId    = null;
+let modal           = { colId: null, cardId: null };
+let selPriority     = 'medium';
+let confirmCb       = null;
+
+// ============================================================
+//  PRIORITY META
+// ============================================================
+const PRI = {
+  low:    { label: 'Low',    dot: 'bg-emerald-500', badge: 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300', btnSel: 'bg-emerald-50 dark:bg-emerald-900/30 border-emerald-500 text-emerald-700 dark:text-emerald-300' },
+  medium: { label: 'Medium', dot: 'bg-amber-500',   badge: 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300',       btnSel: 'bg-amber-50 dark:bg-amber-900/30 border-amber-500 text-amber-700 dark:text-amber-300' },
+  high:   { label: 'High',   dot: 'bg-red-500',     badge: 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300',               btnSel: 'bg-red-50 dark:bg-red-900/30 border-red-500 text-red-700 dark:text-red-300' },
+};
+
+const COL_COLORS = ['#6366f1','#f59e0b','#10b981','#ef4444','#8b5cf6','#06b6d4','#f97316','#ec4899'];
+
+// ============================================================
+//  UTILS
+// ============================================================
+const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+function timeAgo(ts) {
+  const s = Math.floor((Date.now() - ts) / 1000);
+  if (s < 60)  return 'just now';
+  if (s < 3600)  return `${Math.floor(s/60)}m ago`;
+  if (s < 86400) return `${Math.floor(s/3600)}h ago`;
+  return `${Math.floor(s/86400)}d ago`;
+}
+
+function esc(str) {
+  return String(str ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function getCol(id)        { return state.columns.find(c => c.id === id); }
+function getCard(cId, kId) { return getCol(cId)?.cards.find(k => k.id === kId); }
+
+// ============================================================
+//  STORAGE
+// ============================================================
+function save() { localStorage.setItem('kanflow_v2', JSON.stringify(state)); }
+
+function load() {
+  const raw = localStorage.getItem('kanflow_v2');
+  if (raw) { try { state = JSON.parse(raw); return; } catch {} }
+
+  // Seed default data
+  state.columns = [
+    {
+      id: uid(), title: 'To Do', color: '#6366f1',
+      cards: [
+        { id: uid(), title: 'Design homepage layout',         desc: 'Create wireframes and mockups for the landing page.', priority: 'high',   createdAt: Date.now() - 172800000 },
+        { id: uid(), title: 'Research competitor products',   desc: '',                                                     priority: 'medium', createdAt: Date.now() - 86400000 },
+        { id: uid(), title: 'Setup project repository',       desc: 'Initialize git repo, add README and .gitignore.',      priority: 'low',    createdAt: Date.now() - 259200000 },
+      ],
+    },
+    {
+      id: uid(), title: 'In Progress', color: '#f59e0b',
+      cards: [
+        { id: uid(), title: 'Build authentication system',    desc: 'Implement JWT-based login & registration with refresh tokens.', priority: 'high',   createdAt: Date.now() - 3600000 },
+        { id: uid(), title: 'Write API documentation',        desc: 'Document all endpoints with request/response examples.',         priority: 'medium', createdAt: Date.now() - 7200000 },
+      ],
+    },
+    {
+      id: uid(), title: 'In Review', color: '#8b5cf6',
+      cards: [
+        { id: uid(), title: 'Database schema design',         desc: 'Review ER diagram and normalize tables.',               priority: 'medium', createdAt: Date.now() - 50000000 },
+      ],
+    },
+    {
+      id: uid(), title: 'Done', color: '#10b981',
+      cards: [
+        { id: uid(), title: 'Setup CI/CD pipeline',           desc: 'GitHub Actions workflow for automated testing & deploy.', priority: 'medium', createdAt: Date.now() - 400000000 },
+        { id: uid(), title: 'Configure ESLint & Prettier',    desc: '',                                                        priority: 'low',    createdAt: Date.now() - 500000000 },
+      ],
+    },
+  ];
+}
+
+// ============================================================
+//  RENDER
+// ============================================================
+function render() {
+  const board    = document.getElementById('board');
+  const query    = document.getElementById('searchInput').value.trim().toLowerCase();
+  board.innerHTML = '';
+
+  let totalCards = 0;
+  state.columns.forEach(col => { totalCards += col.cards.length; });
+
+  const badge = document.getElementById('totalBadge');
+  badge.textContent = `${totalCards} card${totalCards !== 1 ? 's' : ''}`;
+
+  state.columns.forEach(col => board.appendChild(buildColumn(col, query)));
+}
+
+function buildColumn(col, query) {
+  const filtered = query
+    ? col.cards.filter(k => k.title.toLowerCase().includes(query) || k.desc?.toLowerCase().includes(query))
+    : col.cards;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'flex-shrink-0 w-72 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-col animate-slide-in';
+  wrap.dataset.colId = col.id;
+
+  wrap.innerHTML = `
+    <!-- Column Header -->
+    <div class="px-3.5 pt-3.5 pb-2.5 border-b border-slate-100 dark:border-slate-700">
+      <div class="flex items-center gap-2">
+        <span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${col.color}"></span>
+        <span class="col-title font-semibold text-sm flex-1 min-w-0 truncate"
+              data-col-id="${col.id}">${esc(col.title)}</span>
+        <span class="text-xs font-semibold text-slate-400 bg-slate-100 dark:bg-slate-700 w-6 h-6 flex-shrink-0 grid place-items-center rounded-full">${col.cards.length}</span>
+        <div class="flex gap-0.5 flex-shrink-0">
+          <button class="btn-rename w-7 h-7 grid place-items-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors" data-col-id="${col.id}" title="Rename">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536M9 13l6.586-6.586a2 2 0 112.828 2.828L11.828 15.828a2 2 0 01-1.414.586H9v-2.414A2 2 0 019.586 13z"/></svg>
+          </button>
+          <button class="btn-del-col w-7 h-7 grid place-items-center rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 text-slate-400 hover:text-red-500 transition-colors" data-col-id="${col.id}" title="Delete column">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cards -->
+    <div class="col-cards p-2 flex-1" data-col-id="${col.id}">
+      ${filtered.map(k => cardHTML(k)).join('')}
+      ${filtered.length === 0 && query  ? '<p class="text-xs text-center text-slate-400 py-5">No matching cards</p>' : ''}
+      ${filtered.length === 0 && !query ? emptyColHTML() : ''}
+    </div>
+
+    <!-- Add Card Button -->
+    <div class="p-2 pt-1 border-t border-slate-100 dark:border-slate-700">
+      <button class="btn-add-card w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-400 hover:text-indigo-500 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-xl transition-colors" data-col-id="${col.id}">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
+        Add a card
+      </button>
+    </div>
+  `;
+
+  // Attach drag events to the cards zone
+  const zone = wrap.querySelector('.col-cards');
+  zone.addEventListener('dragover',  onZoneDragOver);
+  zone.addEventListener('dragleave', onZoneDragLeave);
+  zone.addEventListener('drop',      onZoneDrop);
+
+  return wrap;
+}
+
+function cardHTML(k) {
+  const p = PRI[k.priority] || PRI.medium;
+  const hasDesc = k.desc?.trim();
+  return `
+    <div class="card-item bg-white dark:bg-slate-750 border border-slate-200 dark:border-slate-600 rounded-xl p-3 mb-2 shadow-sm hover:shadow-md hover:border-indigo-300 dark:hover:border-indigo-600 select-none"
+         draggable="true" data-card-id="${k.id}">
+      <p class="text-sm font-medium text-slate-700 dark:text-slate-200 leading-snug mb-2">${esc(k.title)}</p>
+      ${hasDesc ? `<p class="text-xs text-slate-400 dark:text-slate-500 leading-relaxed mb-2 line-clamp-2">${esc(k.desc)}</p>` : ''}
+      <div class="flex items-center justify-between">
+        <span class="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full ${p.badge}">
+          <span class="w-1.5 h-1.5 rounded-full ${p.dot} flex-shrink-0"></span>
+          ${p.label}
+        </span>
+        <span class="text-xs text-slate-300 dark:text-slate-600">${timeAgo(k.createdAt)}</span>
+      </div>
+    </div>
+  `;
+}
+
+function emptyColHTML() {
+  return `
+    <div class="flex flex-col items-center justify-center py-8 text-slate-300 dark:text-slate-600">
+      <svg class="w-10 h-10 mb-2 opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 13h6m-3-3v6m-9 1V7a2 2 0 012-2h6l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>
+      </svg>
+      <p class="text-xs">No cards yet</p>
+    </div>
+  `;
+}
+
+// ============================================================
+//  DRAG & DROP
+// ============================================================
+document.getElementById('board').addEventListener('dragstart', e => {
+  const card = e.target.closest('.card-item');
+  if (!card) return;
+  const colId  = card.closest('.col-cards')?.dataset.colId;
+  dragCard     = getCard(colId, card.dataset.cardId);
+  dragSrcColId = colId;
+  card.classList.add('is-dragging');
+  e.dataTransfer.effectAllowed = 'move';
+});
+
+document.getElementById('board').addEventListener('dragend', e => {
+  e.target.closest('.card-item')?.classList.remove('is-dragging');
+  document.querySelectorAll('.drop-ghost').forEach(el => el.remove());
+  document.querySelectorAll('.col-cards').forEach(el => el.classList.remove('drag-over'));
+  dragCard = dragSrcColId = null;
+});
+
+function onZoneDragOver(e) {
+  e.preventDefault();
+  const zone = e.currentTarget;
+  zone.classList.add('drag-over');
+
+  const after = dragAfterElement(zone, e.clientY);
+  let ghost   = zone.querySelector('.drop-ghost');
+
+  if (!ghost) {
+    ghost = document.createElement('div');
+    ghost.className = 'drop-ghost';
+  }
+  after ? zone.insertBefore(ghost, after) : zone.appendChild(ghost);
+}
+
+function onZoneDragLeave(e) {
+  const zone = e.currentTarget;
+  if (!zone.contains(e.relatedTarget)) {
+    zone.classList.remove('drag-over');
+    zone.querySelector('.drop-ghost')?.remove();
+  }
+}
+
+function onZoneDrop(e) {
+  e.preventDefault();
+  const zone      = e.currentTarget;
+  const tgtColId  = zone.dataset.colId;
+  zone.classList.remove('drag-over');
+  zone.querySelector('.drop-ghost')?.remove();
+
+  if (!dragCard) return;
+
+  const srcCol = getCol(dragSrcColId);
+  const tgtCol = getCol(tgtColId);
+  if (!srcCol || !tgtCol) return;
+
+  srcCol.cards = srcCol.cards.filter(k => k.id !== dragCard.id);
+
+  const after   = dragAfterElement(zone, e.clientY);
+  const afterId = after?.dataset.cardId;
+  let   idx     = afterId ? tgtCol.cards.findIndex(k => k.id === afterId) : tgtCol.cards.length;
+  if (idx < 0) idx = tgtCol.cards.length;
+
+  tgtCol.cards.splice(idx, 0, dragCard);
+  save();
+  render();
+  showToast('Card moved');
+}
+
+function dragAfterElement(container, y) {
+  const items = [...container.querySelectorAll('.card-item:not(.is-dragging)')];
+  return items.reduce((closest, el) => {
+    const box    = el.getBoundingClientRect();
+    const offset = y - box.top - box.height / 2;
+    return (offset < 0 && offset > closest.offset) ? { offset, element: el } : closest;
+  }, { offset: Number.NEGATIVE_INFINITY }).element;
+}
+
+// ============================================================
+//  BOARD CLICK DELEGATION
+// ============================================================
+document.getElementById('board').addEventListener('click', e => {
+  const addCardBtn  = e.target.closest('.btn-add-card');
+  const card        = e.target.closest('.card-item');
+  const delColBtn   = e.target.closest('.btn-del-col');
+  const renameBtn   = e.target.closest('.btn-rename');
+
+  if (addCardBtn) {
+    openCardModal(addCardBtn.dataset.colId, null);
+  } else if (card && !e.target.closest('button')) {
+    const colId = card.closest('.col-cards')?.dataset.colId;
+    openCardModal(colId, card.dataset.cardId);
+  } else if (delColBtn) {
+    const col = getCol(delColBtn.dataset.colId);
+    if (!col) return;
+    showConfirm(
+      `Delete "${col.title}"? All ${col.cards.length} card${col.cards.length !== 1 ? 's' : ''} inside will be lost.`,
+      () => { state.columns = state.columns.filter(c => c.id !== col.id); save(); render(); showToast('Column deleted'); }
+    );
+  } else if (renameBtn) {
+    startRename(renameBtn.dataset.colId);
+  }
+});
+
+// ============================================================
+//  ADD COLUMN
+// ============================================================
+document.getElementById('addColumnBtn').addEventListener('click', () => {
+  const col = { id: uid(), title: 'New Column', color: COL_COLORS[state.columns.length % COL_COLORS.length], cards: [] };
+  state.columns.push(col);
+  save();
+  render();
+  setTimeout(() => startRename(col.id), 60);
+});
+
+// ============================================================
+//  RENAME COLUMN (inline contenteditable)
+// ============================================================
+function startRename(colId) {
+  const span = document.querySelector(`.col-title[data-col-id="${colId}"]`);
+  if (!span) return;
+  span.contentEditable = 'true';
+  span.focus();
+  const range = document.createRange();
+  range.selectNodeContents(span);
+  window.getSelection().removeAllRanges();
+  window.getSelection().addRange(range);
+
+  function commit() {
+    span.contentEditable = 'false';
+    const col = getCol(colId);
+    if (!col) return;
+    const newTitle = span.textContent.trim();
+    if (newTitle) { col.title = newTitle; save(); }
+    else { span.textContent = col.title; }
+    render();
+  }
+
+  span.addEventListener('blur', commit, { once: true });
+  span.addEventListener('keydown', e => {
+    if (e.key === 'Enter')  { e.preventDefault(); span.blur(); }
+    if (e.key === 'Escape') { span.textContent = getCol(colId)?.title ?? ''; span.blur(); }
+  });
+}
+
+// ============================================================
+//  CARD MODAL
+// ============================================================
+function openCardModal(colId, cardId) {
+  modal = { colId, cardId };
+  const titleIn = document.getElementById('cardTitle');
+  const descIn  = document.getElementById('cardDesc');
+
+  if (cardId) {
+    const k = getCard(colId, cardId);
+    if (!k) return;
+    document.getElementById('modalHeading').textContent = 'Edit Card';
+    titleIn.value   = k.title;
+    descIn.value    = k.desc || '';
+    selPriority     = k.priority || 'medium';
+    document.getElementById('deleteCardBtn').classList.remove('hidden');
+  } else {
+    document.getElementById('modalHeading').textContent = 'Add Card';
+    titleIn.value = '';
+    descIn.value  = '';
+    selPriority   = 'medium';
+    document.getElementById('deleteCardBtn').classList.add('hidden');
+  }
+
+  syncPriBtns();
+  showModal('cardModal');
+  setTimeout(() => titleIn.focus(), 50);
+}
+
+function closeCardModal() { hideModal('cardModal'); }
+
+// Priority buttons
+document.querySelectorAll('.pri-btn').forEach(btn => {
+  btn.addEventListener('click', () => { selPriority = btn.dataset.p; syncPriBtns(); });
+});
+
+function syncPriBtns() {
+  const baseClasses = {
+    low:    'border-2 py-2.5 rounded-xl text-xs font-semibold pri-btn',
+    medium: 'border-2 py-2.5 rounded-xl text-xs font-semibold pri-btn',
+    high:   'border-2 py-2.5 rounded-xl text-xs font-semibold pri-btn',
+  };
+  const unsel = {
+    low:    'border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/20',
+    medium: 'border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20',
+    high:   'border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20',
+  };
+  document.querySelectorAll('.pri-btn').forEach(btn => {
+    const p = btn.dataset.p;
+    btn.className = baseClasses[p] + ' ' + (p === selPriority ? PRI[p].btnSel + ' shadow-sm' : unsel[p]);
+  });
+}
+
+// Save
+document.getElementById('saveCardBtn').addEventListener('click', () => {
+  const title = document.getElementById('cardTitle').value.trim();
+  if (!title) {
+    const inp = document.getElementById('cardTitle');
+    inp.classList.add('ring-2','ring-red-400','border-red-400');
+    inp.focus();
+    setTimeout(() => inp.classList.remove('ring-2','ring-red-400','border-red-400'), 1500);
+    return;
+  }
+
+  const col = getCol(modal.colId);
+  if (!col) return;
+
+  if (modal.cardId) {
+    const k = getCard(modal.colId, modal.cardId);
+    if (k) { k.title = title; k.desc = document.getElementById('cardDesc').value.trim(); k.priority = selPriority; }
+    showToast('Card updated');
+  } else {
+    col.cards.push({ id: uid(), title, desc: document.getElementById('cardDesc').value.trim(), priority: selPriority, createdAt: Date.now() });
+    showToast('Card added');
+  }
+
+  save(); render(); closeCardModal();
+});
+
+// Delete card
+document.getElementById('deleteCardBtn').addEventListener('click', () => {
+  const col = getCol(modal.colId);
+  if (!col) return;
+  col.cards = col.cards.filter(k => k.id !== modal.cardId);
+  save(); render(); closeCardModal(); showToast('Card deleted');
+});
+
+document.getElementById('closeModal').addEventListener('click', closeCardModal);
+document.getElementById('cancelCardBtn').addEventListener('click', closeCardModal);
+document.getElementById('cardModal').addEventListener('click', e => { if (e.target.id === 'cardModal') closeCardModal(); });
+document.getElementById('cardTitle').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('saveCardBtn').click(); });
+
+// ============================================================
+//  CONFIRM MODAL
+// ============================================================
+function showConfirm(msg, cb) {
+  document.getElementById('confirmMsg').textContent = msg;
+  confirmCb = cb;
+  showModal('confirmModal');
+}
+function hideConfirm() { hideModal('confirmModal'); confirmCb = null; }
+
+document.getElementById('cancelConfirm').addEventListener('click', hideConfirm);
+document.getElementById('confirmModal').addEventListener('click', e => { if (e.target.id === 'confirmModal') hideConfirm(); });
+document.getElementById('doConfirm').addEventListener('click', () => { confirmCb?.(); hideConfirm(); });
+
+// ============================================================
+//  MODAL HELPERS
+// ============================================================
+function showModal(id) {
+  const el = document.getElementById(id);
+  el.classList.remove('hidden');
+  el.classList.add('flex');
+}
+function hideModal(id) {
+  const el = document.getElementById(id);
+  el.classList.add('hidden');
+  el.classList.remove('flex');
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closeCardModal(); hideConfirm(); }
+});
+
+// ============================================================
+//  DARK MODE
+// ============================================================
+document.getElementById('darkToggle').addEventListener('click', () => {
+  const on = document.documentElement.classList.toggle('dark');
+  localStorage.setItem('kanflow_dark', on);
+});
+
+// ============================================================
+//  SEARCH
+// ============================================================
+document.getElementById('searchInput').addEventListener('input', render);
+
+// ============================================================
+//  TOAST
+// ============================================================
+let toastTimer;
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.opacity = '1';
+  t.style.transform = 'translateX(-50%) translateY(0)';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    t.style.opacity = '0';
+    t.style.transform = 'translateX(-50%) translateY(8px)';
+  }, 2000);
+}
+
+// ============================================================
+//  INIT
+// ============================================================
+if (localStorage.getItem('kanflow_dark') === 'true') {
+  document.documentElement.classList.add('dark');
+}
+
+load();
+render();
+</script>
+</body>
+</html>
